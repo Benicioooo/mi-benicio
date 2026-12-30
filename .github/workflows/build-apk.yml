@@ -1,0 +1,69 @@
+name: build-apk
+on: [push, workflow_dispatch]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      V: 4.4.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Descomprimir proyecto
+        run: unzip -o '*.zip' -x '.github/*'
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.7" }
+      - name: Android SDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+      - name: Compilar plugin Kotlin
+        run: |
+          gradle -p android_plugin assembleRelease
+          mkdir -p addons/mi_benicio_notify/bin
+          cp android_plugin/build/outputs/aar/notify-release.aar addons/mi_benicio_notify/bin/notify.aar
+      - name: Godot y templates
+        run: |
+          URL=https://github.com/godotengine/godot/releases/download/$V-stable
+          wget -q $URL/Godot_v$V-stable_linux.x86_64.zip $URL/Godot_v$V-stable_export_templates.tpz
+          unzip -q Godot_v$V-stable_linux.x86_64.zip
+          sudo mv Godot_v$V-stable_linux.x86_64 /usr/local/bin/godot
+          T=$HOME/.local/share/godot/export_templates/$V.stable
+          mkdir -p $T
+          unzip -q Godot_v$V-stable_export_templates.tpz
+          mv templates/* $T/
+          rm -rf templates Godot_v$V-stable_*
+      - name: Firma y editor settings
+        env:
+          KEY_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEY_B64" ]; then
+            echo "$KEY_B64" | base64 -d > $HOME/debug.keystore
+          else
+            keytool -genkeypair -keystore $HOME/debug.keystore -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug"
+          fi
+          mkdir -p $HOME/.config/godot
+          cat > $HOME/.config/godot/editor_settings-4.4.tres <<CFG
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          CFG
+      - name: Exportar APK
+        env:
+          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: /home/runner/debug.keystore
+          GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+        run: |
+          mkdir -p build
+          godot --headless --path . --import
+          godot --headless --path . --install-android-build-template --export-debug "Android" build/mi-benicio.apk
+          test -s build/mi-benicio.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mi-benicio-apk
+          path: build/mi-benicio.apk
+          if-no-files-found: error
